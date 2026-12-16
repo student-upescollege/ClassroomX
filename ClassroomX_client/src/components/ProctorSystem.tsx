@@ -35,6 +35,7 @@ export default function ProctorSystem({
   const [lastWarningReason, setLastWarningReason] = useState<string>("");
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
   const [speechActiveNotice, setSpeechActiveNotice] = useState<boolean>(false);
+  const [faceMissingNotice, setFaceMissingNotice] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(true);
 
   const MAX_WARNINGS = 5;
@@ -46,15 +47,20 @@ export default function ProctorSystem({
   const warningsRef = useRef(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
-  const lastViolationTimeRef = useRef<number>(0);
+  const lastViolationByTypeRef = useRef<Record<string, number>>({});
   const sustainedSpeechMsRef = useRef<number>(0);
   const noFaceCountRef = useRef<number>(0);
   const isVerifiedRef = useRef<boolean>(false);
+  const ambientBaselineRef = useRef<number>(18);
 
-  // Keep isVerifiedRef in sync
+  // Keep refs synced
   useEffect(() => {
     isVerifiedRef.current = isVerified;
   }, [isVerified]);
+
+  useEffect(() => {
+    ambientBaselineRef.current = ambientBaseline;
+  }, [ambientBaseline]);
 
   // Check for secondary display
   useEffect(() => {
@@ -192,13 +198,15 @@ export default function ProctorSystem({
     return () => clearInterval(interval);
   }, [isVerified, modelsLoaded]);
 
-  // Re-attach video stream if DOM element unmounts/remounts
+  // Re-attach video stream when transitioning into verified assessment view
   useEffect(() => {
     if (videoRef.current && streamRef.current) {
-      videoRef.current.srcObject = streamRef.current;
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
       videoRef.current.play().catch(() => {});
     }
-  }, [isVerified, isMinimized]);
+  }, [isVerified]);
 
   // --- 3. Handle ID Card File Upload ---
   const handleIdUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -282,25 +290,16 @@ export default function ProctorSystem({
     }
   };
 
-  // Quick bypass for dev demo
-  const handleDemoBypass = async () => {
-    if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-      await audioCtxRef.current.resume();
-    }
-    await enterFullscreen();
-    setIsVerified(true);
-    if (onVerified) onVerified();
-  };
-
   // --- 5. Trigger Warning & Persist Violation with Visual Evidence ---
   const triggerViolation = useCallback(
     (type: string, reason: string) => {
       if (warningsRef.current >= MAX_WARNINGS) return;
 
       const now = Date.now();
-      // Enforce 4.5-second cooldown per distinct violation type
-      if (now - lastViolationTimeRef.current < 4500) return;
-      lastViolationTimeRef.current = now;
+      // Enforce 4.5-second cooldown independently per violation type so audio alerts do not block face alerts
+      const lastForType = lastViolationByTypeRef.current[type] ?? 0;
+      if (now - lastForType < 4500) return;
+      lastViolationByTypeRef.current[type] = now;
 
       warningsRef.current += 1;
       const count = warningsRef.current;
@@ -385,7 +384,7 @@ export default function ProctorSystem({
       lastSpectrum = Array.from(audioData);
 
       // Speech threshold: Must exceed ambient baseline by +18 AND have dynamic spectral flux
-      const speechThreshold = ambientBaseline + 18;
+      const speechThreshold = ambientBaselineRef.current + 18;
       const isVoiceEnergy = level > speechThreshold && flux > 35;
 
       if (isVoiceEnergy) {
@@ -418,24 +417,52 @@ export default function ProctorSystem({
       }
     }, 100);
 
-    // B. Facial & Multiple Person Detection Loop (Every 2.8s)
+    // B. Facial & Multiple Person Detection Loop (Every 2.0s, active in both expanded & minimized modes)
     const videoInterval = setInterval(async () => {
-      if (!videoRef.current || videoRef.current.paused || videoRef.current.ended) return;
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+
+      if (videoEl.paused && !videoEl.ended) {
+        videoEl.play().catch(() => {});
+      }
+
+      const videoTrack = streamRef.current?.getVideoTracks()?.[0];
+      const cameraBlockedOrStopped =
+        !videoTrack ||
+        !videoTrack.enabled ||
+        videoTrack.muted ||
+        videoTrack.readyState === "ended" ||
+        videoEl.ended ||
+        videoEl.readyState < 2;
+
+      if (cameraBlockedOrStopped) {
+        noFaceCountRef.current += 1;
+        setFaceMissingNotice(true);
+        if (noFaceCountRef.current >= 2) {
+          triggerViolation(
+            "NO_FACE_DETECTED",
+            "Camera blocked or disabled — face not visible in frame!"
+          );
+        }
+        return;
+      }
 
       try {
         const detections = await faceapi.detectAllFaces(
-          videoRef.current,
+          videoEl,
           new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 })
         );
 
         if (detections.length === 0) {
           noFaceCountRef.current += 1;
-          // Must be absent for 2 consecutive cycles (> 5.5s) to prevent false alerts when blinking/looking down
+          setFaceMissingNotice(true);
+          // Must be absent across 2 consecutive checks (~4s) to prevent false alerts on brief blinks
           if (noFaceCountRef.current >= 2) {
-            triggerViolation("NO_FACE_DETECTED", "Face not detected in camera frame!");
+            triggerViolation("NO_FACE_DETECTED", "Face not detected or camera blocked!");
           }
         } else if (detections.length > 1) {
           noFaceCountRef.current = 0;
+          setFaceMissingNotice(false);
           triggerViolation(
             "MULTIPLE_FACES",
             `Multiple people (${detections.length}) detected in camera frame!`
@@ -443,17 +470,18 @@ export default function ProctorSystem({
         } else {
           // Exactly 1 face - normal
           noFaceCountRef.current = 0;
+          setFaceMissingNotice(false);
         }
       } catch (err) {
-        // Ignore momentary frame errors
+        console.warn("Face check frame error:", err);
       }
-    }, 2800);
+    }, 2000);
 
     return () => {
       clearInterval(audioInterval);
       clearInterval(videoInterval);
     };
-  }, [isVerified, ambientBaseline, triggerViolation]);
+  }, [isVerified, triggerViolation]);
 
   // --- VIEW 1: Pre-Exam ID & Biometric/Acoustic Verification Modal ---
   if (!isVerified) {
@@ -603,13 +631,9 @@ export default function ProctorSystem({
 
           {/* Actions */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-800">
-            <button
-              onClick={handleDemoBypass}
-              className="text-xs text-slate-400 underline hover:text-slate-200 transition"
-              title="Quickly bypass verification during development or demonstration"
-            >
-              Skip Verification (Demo Mode)
-            </button>
+            <span className="text-xs text-slate-400">
+              Mandatory ID & live biometric check required to start assessment.
+            </span>
 
             <button
               disabled={!modelsLoaded || !idImage || !cameraActive || !micActive}
@@ -656,12 +680,12 @@ export default function ProctorSystem({
 
       {/* FLOATING CORNER WIDGET */}
       <div className="fixed top-16 right-4 z-50 select-none">
-        {isMinimized ? (
-          /* MINIMIZED FLOATING PILL (Student can code distraction-free) */
+        {isMinimized && (
+          /* MINIMIZED FLOATING PILL (Video stays mounted below so face detection never stops) */
           <div
             onClick={() => setIsMinimized(false)}
             className={`flex items-center gap-3 bg-slate-900/95 hover:bg-slate-850 backdrop-blur-md px-3.5 py-2 rounded-full border shadow-2xl cursor-pointer transition-all duration-200 ${
-              lastWarningReason
+              faceMissingNotice || lastWarningReason
                 ? "border-red-500 animate-pulse text-red-200"
                 : "border-indigo-500/80 text-white"
             }`}
@@ -672,7 +696,9 @@ export default function ProctorSystem({
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
             </span>
 
-            <span className="text-xs font-semibold tracking-wide">AI Proctor</span>
+            <span className="text-xs font-semibold tracking-wide">
+              {faceMissingNotice ? "Face Not Seen" : "AI Proctor"}
+            </span>
 
             {/* Warning Badge */}
             <span
@@ -703,93 +729,105 @@ export default function ProctorSystem({
               Show Cam
             </button>
           </div>
-        ) : (
-          /* EXPANDED CORNER WIDGET */
-          <div className="w-64 bg-slate-900/95 backdrop-blur-md text-white p-3 rounded-2xl shadow-2xl border-2 border-indigo-500/80 transition-all duration-200">
-            {/* Header with Title, Warnings & Minimize Button */}
-            <div className="flex justify-between items-center mb-2">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-xs font-bold text-slate-200">Proctor Live</span>
-              </div>
+        )}
 
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`text-[11px] px-2 py-0.5 rounded font-bold ${
-                    warnings > 2
-                      ? "bg-red-600 text-white animate-pulse"
-                      : warnings > 0
-                      ? "bg-amber-600 text-white"
-                      : "bg-slate-700 text-slate-300"
-                  }`}
-                >
-                  Strikes: {warnings}/{MAX_WARNINGS}
-                </span>
-
-                {/* Hide / Minimize Button */}
-                <button
-                  onClick={() => setIsMinimized(true)}
-                  className="p-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-white transition"
-                  title="Hide camera preview to save screen space (Monitoring remains active in background)"
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-              </div>
+        {/* EXPANDED CORNER WIDGET (Always mounted; moved off-layer with 0.001 opacity when minimized so video keeps decoding) */}
+        <div
+          className={
+            isMinimized
+              ? "fixed bottom-0 right-0 w-64 opacity-[0.001] pointer-events-none -z-50 overflow-hidden"
+              : "w-64 bg-slate-900/95 backdrop-blur-md text-white p-3 rounded-2xl shadow-2xl border-2 border-indigo-500/80 transition-all duration-200"
+          }
+          aria-hidden={isMinimized}
+        >
+          {/* Header with Title, Warnings & Minimize Button */}
+          <div className="flex justify-between items-center mb-2">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-xs font-bold text-slate-200">Proctor Live</span>
             </div>
 
-            {/* Persistent Webcam Feed */}
-            <div className="relative rounded-xl overflow-hidden bg-black border border-slate-700">
-              <video
-                ref={videoRef}
-                autoPlay
-                muted
-                playsInline
-                className="w-full h-32 object-cover"
-              />
-              {/* Real-time speech alert badge over video */}
-              {speechActiveNotice && (
-                <div className="absolute bottom-1.5 left-1.5 right-1.5 bg-amber-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded text-center backdrop-blur-sm animate-pulse">
-                  🎙️ Voice Detected
-                </div>
-              )}
-            </div>
-
-            {/* Mini Live Mic Level Footer */}
-            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400 bg-slate-800/80 px-2 py-1 rounded-lg border border-slate-700/60">
-              <span className="flex items-center gap-1 text-[10px]">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                Mic Guard Active
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded font-bold ${
+                  warnings > 2
+                    ? "bg-red-600 text-white animate-pulse"
+                    : warnings > 0
+                    ? "bg-amber-600 text-white"
+                    : "bg-slate-700 text-slate-300"
+                }`}
+              >
+                Strikes: {warnings}/{MAX_WARNINGS}
               </span>
-              <div className="w-16 bg-slate-700 rounded-full h-1.5 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-75 ${
-                    micLevel > 40 ? "bg-amber-400" : "bg-emerald-400"
-                  }`}
-                  style={{ width: `${micLevel}%` }}
-                />
-              </div>
-            </div>
 
-            {/* Active Warning Banner */}
-            {lastWarningReason && (
-              <div className="mt-2 bg-red-950/90 border border-red-500/80 rounded-lg p-2 text-[11px] text-red-200 font-medium animate-pulse">
-                ⚠️ {lastWarningReason}
-              </div>
-            )}
-
-            {/* Hide button prompt */}
-            <div className="mt-2 text-center">
+              {/* Hide / Minimize Button */}
               <button
                 onClick={() => setIsMinimized(true)}
-                className="text-[10px] text-indigo-400 hover:text-indigo-300 underline"
+                className="p-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-white transition"
+                title="Hide camera preview to save screen space (Monitoring remains active in background)"
               >
-                Hide camera while coding
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
               </button>
             </div>
           </div>
-        )}
+
+          {/* Persistent Webcam Feed */}
+          <div className="relative rounded-xl overflow-hidden bg-black border border-slate-700">
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className="w-full h-32 object-cover"
+            />
+            {faceMissingNotice && (
+              <div className="absolute top-1.5 left-1.5 right-1.5 bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded text-center backdrop-blur-sm animate-pulse">
+                👤 Face Not Detected
+              </div>
+            )}
+            {/* Real-time speech alert badge over video */}
+            {speechActiveNotice && (
+              <div className="absolute bottom-1.5 left-1.5 right-1.5 bg-amber-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded text-center backdrop-blur-sm animate-pulse">
+                🎙️ Voice Detected
+              </div>
+            )}
+          </div>
+
+          {/* Mini Live Mic Level Footer */}
+          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400 bg-slate-800/80 px-2 py-1 rounded-lg border border-slate-700/60">
+            <span className="flex items-center gap-1 text-[10px]">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              Mic Guard Active
+            </span>
+            <div className="w-16 bg-slate-700 rounded-full h-1.5 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  micLevel > 40 ? "bg-amber-400" : "bg-emerald-400"
+                }`}
+                style={{ width: `${micLevel}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Active Warning Banner */}
+          {lastWarningReason && (
+            <div className="mt-2 bg-red-950/90 border border-red-500/80 rounded-lg p-2 text-[11px] text-red-200 font-medium animate-pulse">
+              ⚠️ {lastWarningReason}
+            </div>
+          )}
+
+          {/* Hide button prompt */}
+          <div className="mt-2 text-center">
+            <button
+              onClick={() => setIsMinimized(true)}
+              className="text-[10px] text-indigo-400 hover:text-indigo-300 underline"
+            >
+              Hide camera while coding
+            </button>
+          </div>
+        </div>
       </div>
     </>
   );
