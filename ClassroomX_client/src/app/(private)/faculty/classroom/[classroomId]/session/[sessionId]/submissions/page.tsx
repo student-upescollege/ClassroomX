@@ -69,6 +69,12 @@ export default function SessionSubmissionsPage({ params }: { params: Promise<{ c
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
+  // AI Class / Cohort Insights State
+  const [aiInsights, setAiInsights] = useState<any | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [showInsightsPanel, setShowInsightsPanel] = useState(true);
+
   // Evidence Snapshot Modal
   const [evidenceModal, setEvidenceModal] = useState<{
     studentName: string;
@@ -96,6 +102,26 @@ export default function SessionSubmissionsPage({ params }: { params: Promise<{ c
       console.log(e);
     } finally {
       if (!isBackground) setLoading(false);
+    }
+  };
+
+  const generateAiInsights = async () => {
+    setAiLoading(true);
+    setAiError(null);
+    setShowInsightsPanel(true);
+    try {
+      const token = localStorage.getItem("access_token");
+      const res = await axios.post(
+        `${API_URL}/faculty/session/${sessionId}/ai-insights`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      setAiInsights(res.data);
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || "Failed to generate AI class insights.";
+      setAiError(Array.isArray(msg) ? msg.join(", ") : msg);
+    } finally {
+      setAiLoading(false);
     }
   };
 
@@ -305,8 +331,25 @@ export default function SessionSubmissionsPage({ params }: { params: Promise<{ c
             </div>
           </div>
 
-          {/* Live Auto-Refresh Controller */}
-          <div className="flex items-center gap-3">
+          {/* Live Auto-Refresh & AI Class Insights Controller */}
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              onClick={generateAiInsights}
+              disabled={aiLoading}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 disabled:opacity-60 text-white shadow-md transition"
+              title="Analyze all student submissions together with AI to spot weak concepts and common mistakes"
+            >
+              {aiLoading ? (
+                <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <span>✨</span>
+              )}
+              {aiLoading
+                ? "Analyzing Class..."
+                : aiInsights
+                ? "Regenerate AI Class Insights"
+                : "Generate AI Class Insights"}
+            </button>
             <button
               onClick={() => setAutoRefresh(!autoRefresh)}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
@@ -401,6 +444,225 @@ export default function SessionSubmissionsPage({ params }: { params: Promise<{ c
             </div>
           </div>
         </div>
+
+        {/* AI Class / Cohort Insights Dashboard */}
+        {(aiLoading || aiError || (aiInsights && showInsightsPanel)) && (
+          <div className="bg-white rounded-2xl border border-violet-200 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="text-lg">✨</span>
+                <div>
+                  <h3 className="text-sm font-bold leading-tight">AI Class & Cohort Insights</h3>
+                  <p className="text-[11px] text-violet-100">
+                    Cohort bottlenecks, recurring coding mistakes, and next-class teaching priorities
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {aiInsights?.insights?.overallHealth && (
+                  <span
+                    className={`text-xs font-bold px-3 py-1 rounded-full ${
+                      aiInsights.insights.overallHealth === "Strong"
+                        ? "bg-emerald-400/20 text-emerald-100 border border-emerald-300/40"
+                        : aiInsights.insights.overallHealth === "Moderate"
+                        ? "bg-amber-400/20 text-amber-100 border border-amber-300/40"
+                        : "bg-red-500/30 text-red-100 border border-red-300/50"
+                    }`}
+                  >
+                    Cohort Health: {aiInsights.insights.overallHealth}
+                  </span>
+                )}
+                {!aiLoading && (
+                  <button
+                    onClick={() => setShowInsightsPanel(false)}
+                    className="text-xs text-white/80 hover:text-white px-2 py-1 rounded-lg hover:bg-white/10"
+                  >
+                    Hide
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {aiLoading ? (
+              <div className="p-8 flex flex-col items-center justify-center gap-3 text-center">
+                <div className="animate-spin h-8 w-8 border-4 border-violet-600 border-t-transparent rounded-full" />
+                <p className="text-sm font-medium text-gray-700">
+                  Analyzing all student submissions, test failures, and code patterns…
+                </p>
+              </div>
+            ) : aiError ? (
+              <div className="p-5 bg-red-50 text-red-700 text-sm flex items-center justify-between gap-4">
+                <span>⚠️ {aiError}</span>
+                <button
+                  onClick={generateAiInsights}
+                  className="px-3 py-1.5 bg-red-600 text-white text-xs font-semibold rounded-lg hover:bg-red-500 shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : aiInsights ? (
+              <div className="p-6 space-y-6">
+                {/* Summary + Deterministic Cohort KPIs */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="lg:col-span-2 bg-violet-50/70 border border-violet-100 rounded-xl p-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-violet-700 mb-1.5">
+                      Executive Cohort Summary
+                    </p>
+                    <p className="text-sm text-gray-800 leading-relaxed">
+                      {aiInsights.insights.executiveSummary}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <p className="text-[11px] text-gray-500 font-medium">Students Attempted</p>
+                      <p className="text-lg font-bold text-gray-900">
+                        {aiInsights.metrics.studentsAttempted}
+                        <span className="text-xs font-normal text-gray-400">/{aiInsights.metrics.totalEnrolled}</span>
+                      </p>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <p className="text-[11px] text-gray-500 font-medium">Class Avg Score</p>
+                      <p className="text-lg font-bold text-indigo-700">
+                        {aiInsights.metrics.avgStudentScore}
+                        <span className="text-xs font-normal text-gray-400">/{aiInsights.metrics.totalSessionScore}</span>
+                      </p>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 col-span-2">
+                      <p className="text-[11px] text-gray-500 font-medium">Total Submissions Analyzed</p>
+                      <p className="text-base font-bold text-gray-900">{aiInsights.metrics.totalSubmissions} responses across {aiInsights.metrics.questionBreakdown.length} questions</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Deterministic Per-Question Pass Rates */}
+                {aiInsights.metrics.questionBreakdown?.length > 0 && (
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2.5">
+                      Per-Question Cohort Performance
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {aiInsights.metrics.questionBreakdown.map((qb: any) => (
+                        <div key={qb.questionId} className="border border-gray-200 rounded-xl p-3.5 bg-slate-50/50">
+                          <div className="flex items-start justify-between gap-2 mb-1.5">
+                            <p className="text-xs font-bold text-gray-900 line-clamp-1">{qb.title}</p>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 shrink-0">
+                              {qb.type}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[11px] text-gray-600 mb-1.5">
+                            <span>Full pass: <strong>{qb.fullPassCount}/{qb.attempts}</strong> ({qb.passRatePct}%)</span>
+                            <span>Avg: <strong>{qb.avgScore}/{qb.maxScore}</strong></span>
+                          </div>
+                          <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                qb.passRatePct >= 70 ? "bg-emerald-500" : qb.passRatePct >= 40 ? "bg-amber-500" : "bg-red-500"
+                              }`}
+                              style={{ width: `${qb.passRatePct}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3 Insight Pillars */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {/* Hardest Questions & Concepts */}
+                  <div className="border border-red-100 bg-red-50/30 rounded-xl p-4 space-y-3">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-red-700">
+                      📉 Questions & Concepts Missed Most
+                    </h4>
+                    {aiInsights.insights.hardestQuestions?.map((hq: any, idx: number) => (
+                      <div key={idx} className="bg-white border border-red-100 rounded-lg p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-gray-900">{hq.questionTitle}</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-red-50 text-red-700 font-semibold shrink-0">
+                            {hq.conceptArea}
+                          </span>
+                        </div>
+                        <p className="text-red-700 font-medium">{hq.failureSummary}</p>
+                        <p className="text-gray-600">{hq.whyStudentsStruggled}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Common Coding Mistakes */}
+                  <div className="border border-amber-100 bg-amber-50/30 rounded-xl p-4 space-y-3">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                      🐞 Common Coding & Logic Mistakes
+                    </h4>
+                    {aiInsights.insights.commonCodingMistakes?.map((cm: any, idx: number) => (
+                      <div key={idx} className="bg-white border border-amber-100 rounded-lg p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-gray-900">{cm.mistakeTitle}</span>
+                          <span className="text-[10px] text-amber-700 font-semibold">{cm.frequencyNote}</span>
+                        </div>
+                        <p className="text-gray-700"><strong>Symptom:</strong> {cm.exampleSymptom}</p>
+                        <p className="text-emerald-700"><strong>Fix:</strong> {cm.fixGuidance}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* What to Reteach */}
+                  <div className="border border-indigo-100 bg-indigo-50/30 rounded-xl p-4 space-y-3">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-800">
+                      🎓 What to Reteach Next Lab
+                    </h4>
+                    {aiInsights.insights.topicsToReteach?.map((tr: any, idx: number) => (
+                      <div key={idx} className="bg-white border border-indigo-100 rounded-lg p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-gray-900">{tr.topic}</span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                              tr.priority === "High"
+                                ? "bg-red-100 text-red-700"
+                                : tr.priority === "Medium"
+                                ? "bg-amber-100 text-amber-700"
+                                : "bg-emerald-100 text-emerald-700"
+                            }`}
+                          >
+                            {tr.priority} Priority
+                          </span>
+                        </div>
+                        <p className="text-gray-700">{tr.teachingRecommendation}</p>
+                        <p className="text-indigo-700"><strong>Follow-up:</strong> {tr.suggestedExercise}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {aiInsights.insights.quickWins?.length > 0 && (
+                  <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-800 mb-2">
+                      ⚡ Immediate Instructor Action Items
+                    </p>
+                    <ul className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-xs text-emerald-900">
+                      {aiInsights.insights.quickWins.map((qw: string, idx: number) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className="font-bold">✓</span>
+                          <span>{qw}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {aiInsights && !showInsightsPanel && (
+          <div className="flex justify-end">
+            <button
+              onClick={() => setShowInsightsPanel(true)}
+              className="text-xs font-semibold text-violet-700 bg-violet-50 border border-violet-200 px-3 py-1.5 rounded-xl hover:bg-violet-100"
+            >
+              ✨ Show AI Class Insights
+            </button>
+          </div>
+        )}
 
         {/* Filters */}
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">

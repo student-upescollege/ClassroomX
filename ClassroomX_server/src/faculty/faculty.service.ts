@@ -568,7 +568,12 @@ Rules:
         },
       });
 
-      const allStudents = classroomWithStudents?.batches.flatMap(b => b.batch.students) ?? [];
+      const rawStudents = classroomWithStudents?.batches.flatMap(b => b.batch.students) ?? [];
+      const uniqueStudentsMap = new Map<number, (typeof rawStudents)[number]>();
+      for (const st of rawStudents) {
+        uniqueStudentsMap.set(st.sap, st);
+      }
+      const allStudents = Array.from(uniqueStudentsMap.values());
 
       return {
         session,
@@ -578,6 +583,188 @@ Rules:
     } catch (error) {
       console.log(error);
       throw error;
+    }
+  }
+
+  async generateSessionInsights(
+    sessionId: string,
+    user: { id: number; email: string },
+  ) {
+    const id = Number(sessionId);
+    if (Number.isNaN(id)) {
+      throw new BadRequestException('Invalid session ID');
+    }
+
+    const session = await this.prisma.liveCodingSession.findUnique({
+      where: { id },
+      include: {
+        questions: {
+          include: {
+            testCases: { select: { id: true, input: true, expectedOutput: true, isHidden: true } },
+          },
+        },
+        classroom: {
+          include: {
+            batches: {
+              include: {
+                batch: {
+                  include: {
+                    students: { select: { sap: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        submissions: {
+          include: {
+            student: { select: { sap: true, firstName: true, lastName: true } },
+          },
+        },
+      },
+    });
+
+    if (!session) throw new NotFoundException('Session not found');
+    if (session.facultyId !== user.id) {
+      throw new ForbiddenException('You can only analyze your own session');
+    }
+    if (!session.submissions.length) {
+      throw new BadRequestException('No student submissions recorded yet for this session.');
+    }
+
+    const enrolledSaps = new Set(
+      session.classroom.batches.flatMap((b) => b.batch.students.map((s) => s.sap)),
+    );
+    const submittedSaps = new Set(session.submissions.map((s) => s.studentId));
+    for (const sap of submittedSaps) enrolledSaps.add(sap);
+
+    const scoreByStudent = new Map<number, number>();
+    for (const sub of session.submissions) {
+      scoreByStudent.set(sub.studentId, (scoreByStudent.get(sub.studentId) ?? 0) + sub.score);
+    }
+    const attemptedScores = Array.from(scoreByStudent.values());
+    const avgStudentScore = attemptedScores.length
+      ? Number((attemptedScores.reduce((a, b) => a + b, 0) / attemptedScores.length).toFixed(1))
+      : 0;
+
+    // Deterministic per-question breakdown computed directly from database rows
+    const questionStats = session.questions.map((q) => {
+      const qSubs = session.submissions.filter((s) => s.questionId === q.id);
+      const fullPassCount = qSubs.filter((s) => s.isSuccessful).length;
+      const partialCount = qSubs.filter((s) => !s.isSuccessful && s.score > 0).length;
+      const failCount = qSubs.filter((s) => !s.isSuccessful && s.score === 0).length;
+      const avgQScore = qSubs.length
+        ? Number((qSubs.reduce((sum, s) => sum + s.score, 0) / qSubs.length).toFixed(1))
+        : 0;
+      const passRatePct = qSubs.length ? Math.round((fullPassCount / qSubs.length) * 100) : 0;
+
+      const failedSamples = qSubs
+        .filter((s) => !s.isSuccessful)
+        .slice(0, 4)
+        .map((s) => ({
+          language: s.language,
+          score: `${s.score}/${q.score}`,
+          error: s.error ? s.error.slice(0, 180) : null,
+          snippet: s.code ? s.code.slice(0, 280) : s.output?.slice(0, 180) ?? '',
+        }));
+
+      return {
+        questionId: q.id,
+        title: q.title,
+        type: q.type,
+        maxScore: q.score,
+        attempts: qSubs.length,
+        fullPassCount,
+        partialCount,
+        failCount,
+        avgScore: avgQScore,
+        passRatePct,
+        failedSamples,
+      };
+    });
+
+    const apiKey = this.config.get<string>('OPENAI_API_KEY');
+    if (!apiKey || apiKey.startsWith('sk-...')) {
+      throw new BadRequestException('OPENAI_API_KEY is not configured on the backend server.');
+    }
+
+    const insightsSchema = z.object({
+      overallHealth: z.enum(['Strong', 'Moderate', 'Needs Attention']),
+      executiveSummary: z.string().describe('2-3 concise sentences summarizing cohort performance and key bottleneck'),
+      hardestQuestions: z.array(
+        z.object({
+          questionTitle: z.string(),
+          conceptArea: z.string().describe('Short CS concept name e.g. Binary Search Bounds, SQL Joins'),
+          failureSummary: z.string().describe('Exact pass/fail observation from metrics'),
+          whyStudentsStruggled: z.string().describe('Root cause observed in submitted code/answers'),
+        }),
+      ).max(5),
+      commonCodingMistakes: z.array(
+        z.object({
+          mistakeTitle: z.string(),
+          frequencyNote: z.string(),
+          exampleSymptom: z.string().describe('Concrete error, edge case, or logic bug seen in submissions'),
+          fixGuidance: z.string().describe('Clear fix or mental model to explain'),
+        }),
+      ).max(5),
+      topicsToReteach: z.array(
+        z.object({
+          topic: z.string(),
+          priority: z.enum(['High', 'Medium', 'Low']),
+          teachingRecommendation: z.string().describe('Actionable instruction plan for the next lab/lecture'),
+          suggestedExercise: z.string().describe('Short follow-up practice problem idea'),
+        }),
+      ).max(4),
+      quickWins: z.array(z.string()).max(4),
+    });
+
+    const digest = questionStats.map((qs) => ({
+      title: qs.title,
+      type: qs.type,
+      attempts: qs.attempts,
+      fullPass: qs.fullPassCount,
+      partial: qs.partialCount,
+      zeroScore: qs.failCount,
+      passRatePct: qs.passRatePct,
+      avgScore: `${qs.avgScore}/${qs.maxScore}`,
+      failedSamples: qs.failedSamples,
+    }));
+
+    const prompt = `Session: "${session.title}"
+Enrolled students: ${enrolledSaps.size}, Attempted: ${submittedSaps.size}, Avg score: ${avgStudentScore}/${session.totalScore}
+
+Per-question analytics & failed submission samples:
+${JSON.stringify(digest, null, 2)}`;
+
+    try {
+      const structured = this.model.withStructuredOutput(insightsSchema, {
+        name: 'class_insights',
+        method: 'functionCalling',
+      });
+      const insights = await structured.invoke([
+        new SystemMessage(
+          'You are an experienced Computer Science lab instructor analyzing an exam cohort. Rely strictly on the metrics and code samples provided. Identify which questions and concepts students failed most, recurring coding/conceptual mistakes, and specific topics to reteach. Keep points concrete and concise.',
+        ),
+        new HumanMessage(prompt),
+      ]);
+
+      return {
+        generatedAt: new Date().toISOString(),
+        metrics: {
+          totalEnrolled: enrolledSaps.size,
+          studentsAttempted: submittedSaps.size,
+          totalSubmissions: session.submissions.length,
+          avgStudentScore,
+          totalSessionScore: session.totalScore,
+          questionBreakdown: questionStats.map(({ failedSamples: _omit, ...rest }) => rest),
+        },
+        insights,
+      };
+    } catch (err: any) {
+      console.error('AI class insights error:', err?.message ?? err);
+      throw new BadRequestException(
+        err?.message || 'AI class insights generation failed. Please try again.',
+      );
     }
   }
 }

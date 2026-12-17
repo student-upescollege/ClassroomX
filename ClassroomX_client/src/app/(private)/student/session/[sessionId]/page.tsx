@@ -215,6 +215,13 @@ export default function SessionPage({
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
   const [aiUsage, setAiUsage] = useState<Record<number, { usesRemaining: number; aiMaxUses: number }>>({});
+  const [lastSubmitNotice, setLastSubmitNotice] = useState<{
+    questionTitle: string;
+    score: number;
+    maxScore: number;
+    isSuccessful: boolean;
+    message: string;
+  } | null>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
   const editorRef = useRef<any>(null);
@@ -241,7 +248,29 @@ export default function SessionPage({
           c:          getDefaultCode("c",          q.title, q.functionName, q.parameters),
         };
       });
+
+      const prevSubmitted = new Set<number>();
+      const prevOptions: Record<number, string> = {};
+      const prevDesc: Record<number, string> = {};
+      if (Array.isArray(response.data.submissions)) {
+        response.data.submissions.forEach((sub: any) => {
+          prevSubmitted.add(sub.questionId);
+          if (sub.language === "mcq" && sub.code) {
+            prevOptions[sub.questionId] = sub.code;
+          } else if (sub.language === "descriptive" && sub.code) {
+            prevDesc[sub.questionId] = sub.code;
+          } else if (sub.code && (sub.language === "javascript" || sub.language === "python" || sub.language === "c")) {
+            if (initialCode[sub.questionId]) {
+              initialCode[sub.questionId][sub.language as LanguageKey] = sub.code;
+            }
+          }
+        });
+      }
+
       setCode(initialCode);
+      if (prevSubmitted.size > 0) setSubmittedQuestions(prevSubmitted);
+      if (Object.keys(prevOptions).length > 0) setSelectedOption(prevOptions);
+      if (Object.keys(prevDesc).length > 0) setDescriptiveAnswer(prevDesc);
       setLoading(false);
     } catch (error) {
       console.error("Error fetching session:", error);
@@ -333,6 +362,22 @@ export default function SessionPage({
   const handleSubmit = async () => {
     if (!session || !session.questions[currentQuestionIndex]) return;
     const currentQuestion = session.questions[currentQuestionIndex];
+    if (currentQuestion.type === "MCQ") {
+      if (!selectedOption[currentQuestion.id]) {
+        alert("Please select an option (A, B, C, or D) before submitting.");
+        return;
+      }
+      setShowSubmitModal(true);
+      return;
+    }
+    if (currentQuestion.type === "DESCRIPTIVE") {
+      if (!(descriptiveAnswer[currentQuestion.id] ?? "").trim()) {
+        alert("Please write your answer before submitting.");
+        return;
+      }
+      setShowSubmitModal(true);
+      return;
+    }
     const currentCode = code[currentQuestion.id]?.[selectedLanguage] || "";
     if (!currentCode.trim()) return;
     setShowSubmitModal(true);
@@ -353,16 +398,23 @@ export default function SessionPage({
           ? normalizeOutput(selected) === normalizeOutput(testCase.expectedOutput)
           : false;
         const score = passed ? currentQuestion.score : 0;
-        const testResults = testCase
+        const mcqResults = testCase
           ? [{ testCaseId: testCase.id, input: testCase.input, expectedOutput: testCase.expectedOutput, actualOutput: selected, passed, isHidden: testCase.isHidden }]
           : [];
 
         await axios.post(
           `${API_URL}/student/session/${sessionId}/submit`,
-          { questionId: currentQuestion.id, code: selected, language: "mcq", score, isSuccessful: passed, output: selected || null, error: null, testResults },
+          { questionId: currentQuestion.id, code: selected, language: "mcq", score, isSuccessful: passed, output: selected || null, error: null, testResults: mcqResults },
           { headers: { Authorization: `Bearer ${token}` } }
         );
         setSubmittedQuestions((prev) => new Set(prev).add(currentQuestion.id));
+        setLastSubmitNotice({
+          questionTitle: currentQuestion.title,
+          score,
+          maxScore: currentQuestion.score,
+          isSuccessful: passed,
+          message: passed ? "Correct answer!" : "Submitted — view results for the correct answer.",
+        });
         return;
       }
 
@@ -374,6 +426,13 @@ export default function SessionPage({
           { headers: { Authorization: `Bearer ${token}` } }
         );
         setSubmittedQuestions((prev) => new Set(prev).add(currentQuestion.id));
+        setLastSubmitNotice({
+          questionTitle: currentQuestion.title,
+          score: 0,
+          maxScore: currentQuestion.score,
+          isSuccessful: false,
+          message: "Descriptive response saved for review.",
+        });
         return;
       }
 
@@ -412,6 +471,15 @@ export default function SessionPage({
         { headers: { Authorization: `Bearer ${token}` } }
       );
       setSubmittedQuestions((prev) => new Set(prev).add(currentQuestion.id));
+      setTestResults(submissionTestResults.map((tr) => ({ ...tr, executionTime: tr.passed ? "Success" : "Failed" })));
+      setActiveTab("results");
+      setLastSubmitNotice({
+        questionTitle: currentQuestion.title,
+        score,
+        maxScore: currentQuestion.score,
+        isSuccessful,
+        message: `${passedTests}/${totalTests} test cases passed.`,
+      });
     } catch (error) {
       console.error("Error submitting solution:", error);
     } finally {
@@ -488,10 +556,17 @@ export default function SessionPage({
     }
   };
 
+  const goToResults = async () => {
+    await flushProctorEvents();
+    if (typeof document !== "undefined" && document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    }
+    router.replace(`/student/submission/${sessionId}`);
+  };
+
   const handleHardAutoSubmit = async () => {
     pushProctorEvent("WINDOW_BLUR", "Exam Terminated: Maximum 5 proctoring violations reached.");
-    await flushProctorEvents();
-    router.replace(`/student/submission/${sessionId}`);
+    await goToResults();
   };
 
   useEffect(() => {
@@ -691,11 +766,11 @@ export default function SessionPage({
                 Cancel
               </button>
               <button
-                onClick={() => router.replace(`/student/submission/${sessionId}`)}
+                onClick={goToResults}
                 className="flex-1 py-2.5 text-sm font-semibold text-white rounded-xl transition-all"
                 style={{ background: "linear-gradient(135deg, #7c3aed, #6d28d9)" }}
               >
-                View Results
+                Finish & View Answers
               </button>
             </div>
           </div>
@@ -796,14 +871,13 @@ export default function SessionPage({
         )}
         <button
           onClick={() => setShowFinishModal(true)}
-          disabled={isEnded}
-          className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg transition-all disabled:opacity-40"
+          className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg transition-all"
           style={{ background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.2)" }}
         >
           <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
-          Finish Session
+          {isEnded ? "View Results" : "Finish Session"}
           {session && submittedQuestions.size > 0 && (
             <span className="ml-1 bg-emerald-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">
               {submittedQuestions.size}/{session.questions.length}
@@ -822,6 +896,42 @@ export default function SessionPage({
         </div>
         </div>
       </header>
+
+      {/* Instant Submission Verdict Banner */}
+      {lastSubmitNotice && (
+        <div
+          className={`flex-shrink-0 px-5 py-2 flex items-center justify-between gap-3 text-xs border-b ${
+            lastSubmitNotice.isSuccessful
+              ? "bg-emerald-950/90 text-emerald-100 border-emerald-700"
+              : "bg-amber-950/90 text-amber-100 border-amber-700"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="font-bold">
+              {lastSubmitNotice.isSuccessful ? "✓ Passed" : "Submitted"} ({lastSubmitNotice.questionTitle}):
+            </span>
+            <span className="px-2 py-0.5 rounded bg-white/15 font-bold">
+              Marks: {lastSubmitNotice.score}/{lastSubmitNotice.maxScore}
+            </span>
+            <span className="opacity-90">{lastSubmitNotice.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={goToResults}
+              className="px-3 py-1 rounded-md bg-white text-violet-900 font-bold hover:bg-violet-100 transition"
+            >
+              Finish & View Answers →
+            </button>
+            <button
+              onClick={() => setLastSubmitNotice(null)}
+              className="px-1.5 py-0.5 opacity-70 hover:opacity-100"
+              aria-label="Dismiss notice"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Split pane + AI Sidebar */}
       <div className="flex-1 overflow-hidden flex">

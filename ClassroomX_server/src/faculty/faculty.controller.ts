@@ -52,6 +52,14 @@ export class FacultyController {
     return this.facultyService.getSessionProctorLogs(id);
   }
 
+  @Post('session/:id/ai-insights')
+  generateSessionInsights(
+    @Param('id') id: string,
+    @GetDecodedToken() user: { id: number; email: string },
+  ) {
+    return this.facultyService.generateSessionInsights(id, user);
+  }
+
   @Patch('session/:id/toggle-results')
   toggleShowResults(
     @Param('id') id: string,
