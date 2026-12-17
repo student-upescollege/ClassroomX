@@ -94,10 +94,17 @@ export class FacultyService {
           sessions: {
             select: { id: true, title: true, isActive: true, endTime: true },
           },
+          enrollments: {
+            select: { id: true, status: true },
+          },
         },
       });
 
-      return classrooms;
+      return classrooms.map(({ enrollments, ...cls }) => ({
+        ...cls,
+        pendingEnrollmentsCount: enrollments.filter((e) => e.status === 'PENDING').length,
+        approvedEnrollmentsCount: enrollments.filter((e) => e.status === 'APPROVED').length,
+      }));
     } catch (error) {
       console.log(error);
     }
@@ -111,6 +118,22 @@ export class FacultyService {
         },
         include: {
           batches: true,
+          enrollments: {
+            include: {
+              student: {
+                select: {
+                  sap: true,
+                  firstName: true,
+                  lastName: true,
+                  email: true,
+                  roll: true,
+                  batchId: true,
+                  semester: true,
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          },
           sessions: {
             include: {
               questions: {
@@ -141,10 +164,83 @@ export class FacultyService {
       });
 
       if (!classroom) throw new Error('Not Found');
+
+      const weight: Record<string, number> = { PENDING: 0, APPROVED: 1, REJECTED: 2 };
+      classroom.enrollments.sort(
+        (a, b) => (weight[a.status] ?? 9) - (weight[b.status] ?? 9),
+      );
       return classroom;
     } catch (error) {
       console.log(error);
     }
+  }
+
+  async updateEnrollmentStatus(
+    classroomIdStr: string,
+    enrollmentIdStr: string,
+    status: 'APPROVED' | 'REJECTED',
+    user: { id: number; email: string },
+  ) {
+    const classroomId = Number(classroomIdStr);
+    const enrollmentId = Number(enrollmentIdStr);
+    if (Number.isNaN(classroomId) || Number.isNaN(enrollmentId)) {
+      throw new BadRequestException('Invalid classroom or enrollment ID');
+    }
+    if (status !== 'APPROVED' && status !== 'REJECTED') {
+      throw new BadRequestException('Status must be APPROVED or REJECTED');
+    }
+
+    const classroom = await this.prisma.classroom.findUnique({ where: { id: classroomId } });
+    if (!classroom) throw new NotFoundException('Classroom not found');
+    if (classroom.facultyID !== user.id) {
+      throw new ForbiddenException('You can only manage enrollments for your own classrooms');
+    }
+
+    const existing = await this.prisma.classroomEnrollment.findFirst({
+      where: { id: enrollmentId, classroomId },
+    });
+    if (!existing) throw new NotFoundException('Enrollment request not found');
+
+    return this.prisma.classroomEnrollment.update({
+      where: { id: enrollmentId },
+      data: { status },
+      include: {
+        student: {
+          select: {
+            sap: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            roll: true,
+            batchId: true,
+            semester: true,
+          },
+        },
+      },
+    });
+  }
+
+  async approveAllEnrollments(
+    classroomIdStr: string,
+    user: { id: number; email: string },
+  ) {
+    const classroomId = Number(classroomIdStr);
+    if (Number.isNaN(classroomId)) {
+      throw new BadRequestException('Invalid classroom ID');
+    }
+
+    const classroom = await this.prisma.classroom.findUnique({ where: { id: classroomId } });
+    if (!classroom) throw new NotFoundException('Classroom not found');
+    if (classroom.facultyID !== user.id) {
+      throw new ForbiddenException('You can only approve enrollments for your own classrooms');
+    }
+
+    const result = await this.prisma.classroomEnrollment.updateMany({
+      where: { classroomId, status: 'PENDING' },
+      data: { status: 'APPROVED' },
+    });
+
+    return { approvedCount: result.count };
   }
 
   async createLiveCodingSession(
@@ -549,28 +645,25 @@ Rules:
         orderBy: { createdAt: 'desc' },
       });
 
-      // Fetch all students enrolled in this session's classroom batches
+      // Fetch all approved students enrolled in this classroom
       const sessionRecord = await this.prisma.liveCodingSession.findUnique({ where: { id }, select: { classroomId: true } });
       const classroomWithStudents = await this.prisma.classroom.findUnique({
         where: { id: sessionRecord!.classroomId },
         select: {
-          batches: {
+          enrollments: {
+            where: { status: 'APPROVED' },
             select: {
-              batch: {
-                select: {
-                  students: {
-                    select: { sap: true, firstName: true, lastName: true, email: true },
-                  },
-                },
+              student: {
+                select: { sap: true, firstName: true, lastName: true, email: true },
               },
             },
           },
         },
       });
 
-      const rawStudents = classroomWithStudents?.batches.flatMap(b => b.batch.students) ?? [];
-      const uniqueStudentsMap = new Map<number, (typeof rawStudents)[number]>();
-      for (const st of rawStudents) {
+      const approvedStudents = classroomWithStudents?.enrollments.map((e) => e.student) ?? [];
+      const uniqueStudentsMap = new Map<number, (typeof approvedStudents)[number]>();
+      for (const st of approvedStudents) {
         uniqueStudentsMap.set(st.sap, st);
       }
       const allStudents = Array.from(uniqueStudentsMap.values());
@@ -605,14 +698,9 @@ Rules:
         },
         classroom: {
           include: {
-            batches: {
-              include: {
-                batch: {
-                  include: {
-                    students: { select: { sap: true } },
-                  },
-                },
-              },
+            enrollments: {
+              where: { status: 'APPROVED' },
+              select: { studentId: true },
             },
           },
         },
@@ -633,7 +721,7 @@ Rules:
     }
 
     const enrolledSaps = new Set(
-      session.classroom.batches.flatMap((b) => b.batch.students.map((s) => s.sap)),
+      session.classroom.enrollments.map((e) => e.studentId),
     );
     const submittedSaps = new Set(session.submissions.map((s) => s.studentId));
     for (const sap of submittedSaps) enrolledSaps.add(sap);

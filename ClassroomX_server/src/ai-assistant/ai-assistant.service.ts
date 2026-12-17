@@ -46,10 +46,16 @@ export class AiAssistantService {
     const student = await this.prisma.student.findUnique({ where: { sap: studentId } });
     if (!student) throw new ForbiddenException('Student not found');
 
-    const hasAccess = await this.prisma.batchOnClassroom.findFirst({
-      where: { classroomId: session.classroomId, batchId: student.batchId, semester: student.semester },
+    const enrollment = await this.prisma.classroomEnrollment.findFirst({
+      where: {
+        classroomId: session.classroomId,
+        studentId: student.sap,
+        status: 'APPROVED',
+      },
     });
-    if (!hasAccess) throw new ForbiddenException('You do not have access to this session');
+    if (!enrollment) {
+      throw new ForbiddenException('Your subject enrollment has not been approved by faculty.');
+    }
 
     // Check usage limit
     const usage = await this.prisma.aiUsage.upsert({

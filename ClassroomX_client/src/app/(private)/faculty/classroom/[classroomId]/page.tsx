@@ -41,6 +41,21 @@ interface Batch {
   semester: string;
 }
 
+interface EnrollmentItem {
+  id: number;
+  createdAt: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  student: {
+    sap: number;
+    firstName: string;
+    lastName: string;
+    email: string;
+    roll: string;
+    batchId: number;
+    semester: string;
+  };
+}
+
 interface Classroom {
   id: number;
   course: string;
@@ -48,6 +63,7 @@ interface Classroom {
   facultyID: number;
   batches: Batch[];
   sessions: Session[];
+  enrollments: EnrollmentItem[];
 }
 
 export default function ClassroomDetailPage({ params }: { params: Promise<{ classroomId: string }> }) {
@@ -56,6 +72,9 @@ export default function ClassroomDetailPage({ params }: { params: Promise<{ clas
   const [loading, setLoading] = useState(true);
   const [expandedSessions, setExpandedSessions] = useState<Set<number>>(new Set());
   const [togglingSession, setTogglingSession] = useState<number | null>(null);
+  const [enrollmentTab, setEnrollmentTab] = useState<"PENDING" | "APPROVED" | "REJECTED">("PENDING");
+  const [updatingEnrollmentId, setUpdatingEnrollmentId] = useState<number | null>(null);
+  const [approvingAll, setApprovingAll] = useState(false);
 
   const getClassroom = async () => {
     try {
@@ -92,6 +111,50 @@ export default function ClassroomDetailPage({ params }: { params: Promise<{ clas
   };
 
   useEffect(() => { getClassroom(); }, []);
+
+  const updateEnrollment = async (enrollmentId: number, status: "APPROVED" | "REJECTED") => {
+    setUpdatingEnrollmentId(enrollmentId);
+    try {
+      const token = localStorage.getItem("access_token");
+      await axios.patch(
+        `${API_URL}/faculty/classroom/${classroomId}/enrollments/${enrollmentId}`,
+        { status },
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      setClassroom((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          enrollments: prev.enrollments.map((enr) =>
+            enr.id === enrollmentId ? { ...enr, status } : enr
+          ),
+        };
+      });
+    } catch (e) { console.log(e); }
+    finally { setUpdatingEnrollmentId(null); }
+  };
+
+  const approveAllPending = async () => {
+    setApprovingAll(true);
+    try {
+      const token = localStorage.getItem("access_token");
+      await axios.post(
+        `${API_URL}/faculty/classroom/${classroomId}/enrollments/approve-all`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      setClassroom((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          enrollments: prev.enrollments.map((enr) =>
+            enr.status === "PENDING" ? { ...enr, status: "APPROVED" } : enr
+          ),
+        };
+      });
+    } catch (e) { console.log(e); }
+    finally { setApprovingAll(false); }
+  };
 
   const deleteSession = async (sessionId: number) => {
     if (!confirm("Delete this session? This cannot be undone.")) return;
@@ -149,7 +212,7 @@ export default function ClassroomDetailPage({ params }: { params: Promise<{ clas
           <div>
             <h1 className="text-xl font-bold leading-none">{classroom.course}</h1>
             <p className="text-indigo-300 text-xs mt-0.5">
-              Semester {classroom.semester} · Batches: {classroom.batches.map(b => b.batchId).join(", ")}
+              Semester {classroom.semester} · {(classroom.enrollments ?? []).filter(e => e.status === "APPROVED").length} Approved · {(classroom.enrollments ?? []).filter(e => e.status === "PENDING").length} Pending
             </p>
           </div>
         </div>
@@ -183,6 +246,127 @@ export default function ClassroomDetailPage({ params }: { params: Promise<{ clas
             </div>
           ))}
         </div>
+
+        {/* Subject Enrollment Requests & Roster Approval */}
+        {(() => {
+          const allEnr = classroom.enrollments ?? [];
+          const pendingList = allEnr.filter((e) => e.status === "PENDING");
+          const approvedList = allEnr.filter((e) => e.status === "APPROVED");
+          const rejectedList = allEnr.filter((e) => e.status === "REJECTED");
+          const visibleList =
+            enrollmentTab === "PENDING"
+              ? pendingList
+              : enrollmentTab === "APPROVED"
+              ? approvedList
+              : rejectedList;
+
+          return (
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden mb-8 animate-slide-up">
+              <div className="px-6 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="font-semibold text-gray-900">Subject Enrollments & Approval Queue</h2>
+                    {pendingList.length > 0 && (
+                      <span className="text-xs font-bold bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full">
+                        {pendingList.length} Pending
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    Students must raise a request and receive your approval before accessing tests in this subject
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={approveAllPending}
+                    disabled={pendingList.length === 0 || approvingAll}
+                    className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white rounded-lg transition-colors flex items-center gap-1.5"
+                  >
+                    <span>✓</span>
+                    <span>{approvingAll ? "Approving…" : `Approve All Pending (${pendingList.length})`}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Status tabs */}
+              <div className="px-6 pt-3 border-b border-gray-100 flex gap-2">
+                {([
+                  { key: "PENDING", label: `Pending (${pendingList.length})` },
+                  { key: "APPROVED", label: `Approved (${approvedList.length})` },
+                  { key: "REJECTED", label: `Declined (${rejectedList.length})` },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.key}
+                    onClick={() => setEnrollmentTab(tab.key)}
+                    className={`px-3.5 pb-2.5 pt-1 text-xs font-semibold border-b-2 transition-colors ${
+                      enrollmentTab === tab.key
+                        ? "border-indigo-600 text-indigo-700"
+                        : "border-transparent text-gray-400 hover:text-gray-600"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {visibleList.length === 0 ? (
+                <div className="py-10 text-center text-sm text-gray-400">
+                  {enrollmentTab === "PENDING"
+                    ? "No pending enrollment requests right now."
+                    : enrollmentTab === "APPROVED"
+                    ? "No approved students enrolled yet."
+                    : "No declined requests."}
+                </div>
+              ) : (
+                <div className="divide-y divide-gray-50">
+                  {visibleList.map((enr) => {
+                    const busy = updatingEnrollmentId === enr.id;
+                    return (
+                      <div key={enr.id} className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-xs font-bold shrink-0">
+                            {enr.student.firstName[0]}{enr.student.lastName[0]}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-gray-900 truncate">
+                              {enr.student.firstName} {enr.student.lastName}
+                              <span className="ml-2 text-xs font-normal text-gray-400">SAP {enr.student.sap}</span>
+                            </p>
+                            <p className="text-xs text-gray-400 truncate">
+                              {enr.student.email} · Roll: {enr.student.roll} · Sem {enr.student.semester} / Batch {enr.student.batchId}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {enr.status !== "APPROVED" && (
+                            <button
+                              onClick={() => updateEnrollment(enr.id, "APPROVED")}
+                              disabled={busy}
+                              className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition disabled:opacity-50"
+                            >
+                              {busy ? "Saving…" : "✓ Approve"}
+                            </button>
+                          )}
+                          {enr.status !== "REJECTED" && (
+                            <button
+                              onClick={() => updateEnrollment(enr.id, "REJECTED")}
+                              disabled={busy}
+                              className="px-3.5 py-1.5 text-xs font-semibold bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg transition disabled:opacity-50"
+                            >
+                              {enr.status === "APPROVED" ? "Revoke Access" : "✕ Decline"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Sessions list */}
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden mb-8 animate-slide-up delay-100">

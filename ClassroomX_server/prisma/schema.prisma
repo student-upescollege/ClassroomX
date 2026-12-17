@@ -95,6 +95,7 @@ model Classroom {
 
   batches    BatchOnClassroom[] // Many-to-Many relationship
   sessions   LiveCodingSession[] // One classroom can have multiple live coding sessions
+  enrollments ClassroomEnrollment[]
 
 }
 
@@ -161,6 +162,7 @@ model Student {
   results    Result[]
   aiUsages   AiUsage[]
   proctorLogs ProctorLog[]
+  enrollments ClassroomEnrollment[]
 
   @@index([batchId, semester])
 }
@@ -323,6 +325,29 @@ model ProctorLog {
   student   Student           @relation(fields: [studentId], references: [sap], onDelete: Cascade)
 
   @@index([sessionId, studentId])
+}
+
+enum EnrollmentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model ClassroomEnrollment {
+  id          Int              @id @default(autoincrement())
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  classroomId Int
+  studentId   Int
+  status      EnrollmentStatus @default(PENDING)
+
+  classroom   Classroom        @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  student     Student          @relation(fields: [studentId], references: [sap], onDelete: Cascade)
+
+  @@unique([classroomId, studentId])
+  @@index([classroomId, status])
+  @@index([studentId, status])
 }
 
 model Result {

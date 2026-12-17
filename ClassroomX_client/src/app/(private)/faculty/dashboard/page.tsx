@@ -106,7 +106,7 @@ export default function FacultyDashboard() {
 
   const isSessionActive = (s: any) => s.isActive && (!s.endTime || new Date(s.endTime) > new Date());
   const totalLiveSessions = classes.reduce((sum, c) => sum + (c.sessions?.filter(isSessionActive).length || 0), 0);
-  const totalBatches = classes.reduce((sum, c) => sum + (c.batches?.length || 0), 0);
+  const totalPendingEnrollments = classes.reduce((sum, c) => sum + (c.pendingEnrollmentsCount || 0), 0);
 
   if (loading) return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -189,9 +189,9 @@ export default function FacultyDashboard() {
         {/* Stats cards */}
         <div className="grid grid-cols-3 gap-4 mb-8">
           {[
-            { label: "Total Classes", value: classes.length, icon: "M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10", color: "text-indigo-600 bg-indigo-50" },
+            { label: "Total Subjects", value: classes.length, icon: "M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10", color: "text-indigo-600 bg-indigo-50" },
             { label: "Live Sessions", value: totalLiveSessions, icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2", color: "text-emerald-600 bg-emerald-50" },
-            { label: "Total Batches", value: totalBatches, icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z", color: "text-amber-600 bg-amber-50" },
+            { label: "Pending Requests", value: totalPendingEnrollments, icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z", color: "text-amber-600 bg-amber-50" },
           ].map(s => (
             <div key={s.label} className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
               <div className="flex items-center justify-between mb-3">
@@ -257,6 +257,11 @@ export default function FacultyDashboard() {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="font-semibold text-gray-900 truncate">{cls.course}</h3>
+                            {cls.pendingEnrollmentsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-0.5 rounded-full">
+                                🔔 {cls.pendingEnrollmentsCount} Pending Request{cls.pendingEnrollmentsCount > 1 ? "s" : ""}
+                              </span>
+                            )}
                             {liveSessions.length > 0 && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-100 px-2 py-0.5 rounded-full">
                                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
@@ -265,7 +270,7 @@ export default function FacultyDashboard() {
                             )}
                           </div>
                           <p className="text-xs text-gray-400 mt-0.5">
-                            Semester {cls.semester} · Batches: {cls.batches.map((b: any) => b.batchId).sort((a: number, b: number) => a - b).join(", ")}
+                            Semester {cls.semester} · {cls.approvedEnrollmentsCount ?? 0} Approved Student{(cls.approvedEnrollmentsCount ?? 0) === 1 ? "" : "s"}
                           </p>
                           {liveSessions.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-1.5">

@@ -34,6 +34,24 @@ export class FacultyController {
     return this.facultyService.getClassroom(params);
   }
 
+  @Patch('classroom/:id/enrollments/:enrollmentId')
+  updateEnrollmentStatus(
+    @Param('id') id: string,
+    @Param('enrollmentId') enrollmentId: string,
+    @Body() body: { status: 'APPROVED' | 'REJECTED' },
+    @GetDecodedToken() user: { id: number; email: string },
+  ) {
+    return this.facultyService.updateEnrollmentStatus(id, enrollmentId, body?.status, user);
+  }
+
+  @Post('classroom/:id/enrollments/approve-all')
+  approveAllEnrollments(
+    @Param('id') id: string,
+    @GetDecodedToken() user: { id: number; email: string },
+  ) {
+    return this.facultyService.approveAllEnrollments(id, user);
+  }
+
   @Post('create-session')
   createLiveCodingSession(
     @Body() body: CreateLiveCodingSessionDto,

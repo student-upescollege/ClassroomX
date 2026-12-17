@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, UseGuards } from '@nestjs/common';
 import { StudentService } from './student.service';
 import { ExecuteService } from './execute.service';
 import { GetDecodedToken } from 'src/auth/decorator';
@@ -18,6 +18,27 @@ export class StudentController {
   @Get('me')
   getme(@GetDecodedToken() user: { id: number; email: string }) {
     return this.studentService.getST(user);
+  }
+
+  @Get('subjects')
+  getAllSubjects(@GetDecodedToken() user: { id: number; email: string }) {
+    return this.studentService.getAllSubjects(user);
+  }
+
+  @Post('classroom/:id/enroll-request')
+  requestEnrollment(
+    @Param('id') id: string,
+    @GetDecodedToken() user: { id: number; email: string },
+  ) {
+    return this.studentService.requestEnrollment(id, user);
+  }
+
+  @Delete('classroom/:id/enroll-request')
+  cancelEnrollmentRequest(
+    @Param('id') id: string,
+    @GetDecodedToken() user: { id: number; email: string },
+  ) {
+    return this.studentService.cancelEnrollmentRequest(id, user);
   }
 
   @Get('classrooms')

@@ -27,6 +27,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ courseI
   const courseId = React.use(params).courseId;
   const [course, setCourse] = useState<Course | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accessMessage, setAccessMessage] = useState<string | null>(null);
   const [expandedSessions, setExpandedSessions] = useState<Set<number>>(new Set());
 
   const getCourse = async () => {
@@ -37,7 +38,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ courseI
         headers: { Authorization: `Bearer ${token}` },
       });
       setCourse(res.data);
-    } catch (e) { console.log(e); }
+    } catch (e: any) {
+      if (axios.isAxiosError(e) && e.response?.status === 403) {
+        setAccessMessage(e.response?.data?.message || "Your enrollment request has not been approved yet.");
+      }
+      console.log(e);
+    }
     finally { setLoading(false); }
   };
 
@@ -74,9 +80,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ courseI
   );
 
   if (!course) return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 gap-3">
-      <p className="text-gray-500">Course not found</p>
-      <Link href="/student/dashboard" className="text-violet-600 hover:underline text-sm">Back to Dashboard</Link>
+    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 gap-3 p-6 text-center">
+      <p className="text-gray-700 font-medium">{accessMessage || "Subject not found"}</p>
+      <Link href="/student/dashboard" className="text-violet-600 hover:underline text-sm font-medium">
+        ← Back to Dashboard to Request Enrollment
+      </Link>
     </div>
   );
 
